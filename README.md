@@ -44,6 +44,34 @@ The `data/` folder is mounted read-only in the database container at `/data`, so
 
 Stop everything with `docker compose down`. Add `-v` to also delete the database volume and start from an empty database next time.
 
+## Database Schema & DDL Execution Order
+
+`sql/00-init.sql` runs automatically on first container boot to enable `mobilitydb` (with PostGIS) and create empty schemas (`raw`, `ref`, `silver`, `dq`, `mob`, `dw`). Execute the modular DDL scripts in numeric order:
+
+```bash
+psql postgresql://student:student@localhost:5432/transit -f sql/ddl/01-raw.sql
+psql postgresql://student:student@localhost:5432/transit -f sql/ddl/02-ref.sql
+psql postgresql://student:student@localhost:5432/transit -f sql/ddl/03-silver-dq.sql
+psql postgresql://student:student@localhost:5432/transit -f sql/ddl/04-mob.sql
+```
+
+### Schema Contracts & ER Diagram
+
+See [docs/er-diagram.png](docs/er-diagram.png) for the full 3NF Entity-Relationship diagram.
+
+| Script | Schema(s) | Tables / Views Created | Downstream Consumer |
+|---|---|---|---|
+| `sql/ddl/01-raw.sql` | `raw` | `raw.position`, `raw.sim_status`, `raw.load_audit` | `ingest/` (Milestone 1) |
+| `sql/ddl/02-ref.sql` | `ref` | `company`, `office`, `carrier`, `plan_type`, `transport_type`, `bus`, `plan`, `zone`, `bus_plan`, `plan_zone` | `ingest/` & `sql/transform/` |
+| `sql/ddl/03-silver-dq.sql` | `silver`, `dq` | `silver.position` (`UNIQUE (b_id, run_no, sim_ts)`), `dq.rejected_position`, `dq.summary` (view) | `sql/transform/` (Milestone 2) |
+| `sql/ddl/04-mob.sql` | `mob` | `mob.bus_run` (`tgeompoint` + GiST), `mob.zone_event` | `sql/transform/` & `sql/analytics/` (Milestones 3–4) |
+
+**ETL Normalization Notes for Teammates:**
+- `buses.csv` contains vehicle category typos (`COATCH` → `COACH`, `COSTER` → `COASTER`); normalize them before inserting into `ref.bus`.
+- Office `'132'` exists under both `شركة ب` and `شركة ج`; `ref.office` scopes uniqueness by `(company_id, office_number)`.
+- `ref.bus.company_id` stores the physical owner from `buses.csv`, while `ref.bus_plan.service_fallback` flags the 61 surplus `شركة أ` buses serving `شركة ج` plans.
+- Plan `075aa03f-34d9-43d7-bb70-27aa7cd222fc` has no entrance gate and simply omits an `'entrance'` row in `ref.plan_zone`.
+
 ## Simulator settings
 
 The defaults suit the project: 10× simulated speed and one report per bus every 5 seconds on average. You can change settings in a `.env` file next to `docker-compose.yml`, then run `docker compose up -d` again:
