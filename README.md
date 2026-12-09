@@ -72,6 +72,32 @@ See [docs/er-diagram.png](docs/er-diagram.png) for the full 3NF Entity-Relations
 - `ref.bus.company_id` stores the physical owner from `buses.csv`, while `ref.bus_plan.service_fallback` flags the 61 surplus `شركة أ` buses serving `شركة ج` plans.
 - Plan `075aa03f-34d9-43d7-bb70-27aa7cd222fc` has no entrance gate and simply omits an `'entrance'` row in `ref.plan_zone`.
 
+## Running Data Ingestion (Milestone 1)
+
+Install the Python dependencies (Python 3.11+):
+
+```bash
+pip install -r ingest/requirements.txt
+```
+
+1. **Load reference data** (`buses.csv`, `plans.csv`, deduplicated zones, and `/buses` assignments):
+
+```bash
+python ingest/load_reference.py
+```
+
+2. **Start the live GPS stream ingester** (micro-batched into `raw.position`, `raw.sim_status`, and `raw.load_audit`):
+
+```bash
+python ingest/ingester.py
+```
+
+**Environment variables** (all optional for local Docker defaults):
+- `DATABASE_URL` — PostgreSQL connection URI (default: `postgresql://student:student@localhost:5432/transit`)
+- `SIM_URL` — Simulator base HTTP/HTTPS URL (default: `http://localhost:8080`; `ingester.py` derives `WS_URL` and `STATUS_URL` automatically unless explicitly overridden)
+- `SIM_TOKEN` — Access token for the instructor's shared simulator (sent via both `Authorization: Bearer <token>` and `?token=<token>`)
+- `FINISH_IDLE_SECONDS` — Seconds to keep listening for late-arriving records after `finished: true` (default: `180`)
+
 ## Simulator settings
 
 The defaults suit the project: 10× simulated speed and one report per bus every 5 seconds on average. You can change settings in a `.env` file next to `docker-compose.yml`, then run `docker compose up -d` again:
