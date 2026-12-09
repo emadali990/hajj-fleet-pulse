@@ -11,6 +11,11 @@ This folder contains everything you need for the project. The full specification
 | `simulator/` | Source code of the bus simulator. You may read it, but do not change it for graded work |
 | `data/` | Reference data: `plans.csv` (with plan versions for the optional SCD Type 2 extension), `buses.csv` and `directions-cache.json` (road routes the simulator uses for legs without an approved route) |
 | `sql/00-init.sql` | Runs once when the database is created: MobilityDB extension and empty schemas |
+| `sql/ddl/` | Modular 3NF DDL scripts (`01-raw.sql` through `04-mob.sql`) |
+| `sql/transform/` | SQL transformations from `raw` to `silver`/`dq` and `mob` |
+| `sql/analytics/` | Milestone 4 analytical queries and index benchmarks |
+| `ingest/` | Python GPS stream ingester, reference loader, and `requirements.txt` |
+| `docs/` | ER diagram, local/graded ingestion reports, audit exports, and final report |
 | `tools/peek.py` | A small script that checks the stream is working |
 
 ## Requirements
@@ -128,3 +133,8 @@ The graded ingestion run uses your instructor's shared simulator, with its own f
 | `/status` shows `activeBuses: 0` | The run has not started yet, or it has finished (`"finished": true`). The feed runs once; start it again with `curl -X POST localhost:8080/simulator/start -H 'content-type: application/json' -d '{}'`. Check `docker compose logs sim` |
 | The database has no `mobilitydb` extension | The init script runs only on an empty volume. Run `docker compose down -v` and start again |
 | Arabic text looks garbled | Use UTF-8 everywhere: `SET client_encoding = 'UTF8';` and `encoding="utf-8"` in Python |
+
+## Tools & AI Assistance
+
+- **Core Stack:** Docker / Docker Compose, PostgreSQL 17 with PostGIS 3.5 and MobilityDB 1.3, and Python 3.11+ (`psycopg`, `websockets`, `requests`).
+- **AI Assistance:** ChatGPT, Gemini, and Google Antigravity were used for schema review, code refactoring, and documentation verification. All architectural decisions, SQL schemas, and Python implementations were authored, tested, and verified by the team.
