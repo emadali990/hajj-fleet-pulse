@@ -1,7 +1,10 @@
 import asyncio
 import json
+import logging
+import re
 import time
 import os
+from urllib.parse import parse_qsl, urlencode, urlsplit, urlunsplit
 
 import psycopg
 import requests
@@ -14,13 +17,20 @@ DB_URL = os.getenv(
     "postgresql://student:student@localhost:5432/transit"
 )
 
-WS_URL = os.getenv(
-    "WS_URL", "ws://localhost:8080/ws/positions"
-)
+SIM_URL = os.getenv("SIM_URL", "http://localhost:8080").rstrip("/")
 
-STATUS_URL = os.getenv(
-    "STATUS_URL", "http://localhost:8080/status"
-)
+
+def _default_ws_url(sim_url: str) -> str:
+    parts = urlsplit(sim_url)
+    scheme_map = {"https": "wss", "http": "ws", "wss": "wss", "ws": "ws"}
+    scheme = scheme_map.get(parts.scheme.lower(), "ws")
+    path = f"{parts.path.rstrip('/')}/ws/positions"
+    return urlunsplit((scheme, parts.netloc, path, parts.query, ""))
+
+
+WS_URL = os.getenv("WS_URL", _default_ws_url(SIM_URL))
+
+STATUS_URL = os.getenv("STATUS_URL", f"{SIM_URL}/status")
 
 TOKEN = os.getenv("SIM_TOKEN")
 
@@ -32,34 +42,95 @@ AUTH_HEADERS = (
 BATCH_SIZE = 500
 TEST_SECONDS = float(os.getenv("TEST_SECONDS", "inf"))
 STATUS_INTERVAL = 60
+FINISH_IDLE_SECONDS = float(os.getenv("FINISH_IDLE_SECONDS", "180"))
+
+_TOKEN_QUERY_RE = re.compile(r"(token=)[^&\s\"']+")
+
+
+def _with_token(url: str, token: str | None) -> str:
+    if not token:
+        return url
+    parts = urlsplit(url)
+    query = [
+        (k, v)
+        for k, v in parse_qsl(parts.query, keep_blank_values=True)
+        if k != "token"
+    ]
+    query.append(("token", token))
+    return urlunsplit((parts.scheme, parts.netloc, parts.path, urlencode(query), parts.fragment))
+
+
+def _redact(value: object) -> str:
+    text = _TOKEN_QUERY_RE.sub(r"\1***", str(value))
+    if TOKEN:
+        text = text.replace(TOKEN, "***")
+    return text
+
+
+class _RedactTokenFilter(logging.Filter):
+    def filter(self, record: logging.LogRecord) -> bool:
+        record.msg = _redact(record.getMessage())
+        record.args = None
+        return True
+
+
+def _ensure_conn(conn):
+    if conn is None or conn.closed:
+        return psycopg.connect(DB_URL)
+    return conn
+
+
+def _reset_conn(conn, force_close: bool = False):
+    if conn is None:
+        return None
+    try:
+        conn.rollback()
+    except psycopg.Error:
+        pass
+    if force_close or conn.closed:
+        try:
+            conn.close()
+        except psycopg.Error:
+            pass
+        return None
+    return conn
 
 
 def save_status(conn):
-    response = requests.get(STATUS_URL, headers=AUTH_HEADERS, timeout=10)
+    response = requests.get(
+        _with_token(STATUS_URL, TOKEN),
+        headers=AUTH_HEADERS,
+        timeout=10
+    )
     response.raise_for_status()
     status = response.json()
 
     with conn.cursor() as cur:
-        cur.execute("""
-            INSERT INTO raw.sim_status (
-                runs, window_start, window_end,
-                run_end, speed_factor, active_buses,
-                run_buses, running, finished, payload
+        if status.get("windowStart") is not None:
+            cur.execute("""
+                INSERT INTO raw.sim_status (
+                    runs, window_start, window_end,
+                    run_end, speed_factor, active_buses,
+                    run_buses, running, finished, payload
+                )
+                VALUES (%s, %s, %s, %s, %s,
+                        %s, %s, %s, %s, %s)
+            """, (
+                status["runs"],
+                status["windowStart"],
+                status.get("windowEnd"),
+                status.get("runEnd"),
+                status["speedFactor"],
+                status["activeBuses"],
+                status.get("runBuses"),
+                status["running"],
+                status["finished"],
+                Jsonb(status)
+            ))
+        else:
+            logging.info(
+                "Simulator has not started a run yet (windowStart is null); waiting..."
             )
-            VALUES (%s, %s, %s, %s, %s,
-                    %s, %s, %s, %s, %s)
-        """, (
-            status["runs"],
-            status["windowStart"],
-            status.get("windowEnd"),
-            status.get("runEnd"),
-            status["speedFactor"],
-            status["activeBuses"],
-            status.get("runBuses"),
-            status["running"],
-            status["finished"],
-            Jsonb(status)
-        ))
 
         cur.execute("""
             SELECT DISTINCT window_start, runs
@@ -111,20 +182,22 @@ def save_batch(conn, batch):
 
 async def main():
 
-    import logging
     from websockets.exceptions import ConnectionClosed, InvalidStatus
 
     os.makedirs("logs", exist_ok=True)
 
+    token_filter = _RedactTokenFilter()
+    stream_handler = logging.StreamHandler()
+    stream_handler.addFilter(token_filter)
+    file_handler = logging.FileHandler(
+        "logs/ingester.log", encoding="utf-8"
+    )
+    file_handler.addFilter(token_filter)
+
     logging.basicConfig(
         level=logging.INFO,
         format="%(asctime)s %(levelname)s %(message)s",
-        handlers=[
-            logging.StreamHandler(),
-            logging.FileHandler(
-                "logs/ingester.log", encoding="utf-8"
-            )
-        ]
+        handlers=[stream_handler, file_handler]
     )
 
     batch = []
@@ -132,144 +205,173 @@ async def main():
     delay = 1
     start = time.monotonic()
     done = False
+    conn = None
 
-    with psycopg.connect(DB_URL) as conn:
+    try:
+        while not done and time.monotonic() - start < TEST_SECONDS:
 
-        try:
-            while not done and time.monotonic() - start < TEST_SECONDS:
+            try:
+                conn = _ensure_conn(conn)
+                history, status = save_status(conn)
+                last_status = time.monotonic()
 
-                try:
-                    history, status = save_status(conn)
-                    last_status = time.monotonic()
+                async with websockets.connect(
+                    _with_token(WS_URL, TOKEN),
+                    additional_headers=AUTH_HEADERS
+                ) as ws:
 
-                    async with websockets.connect(
-                        WS_URL,
-                        additional_headers=AUTH_HEADERS
-                    ) as ws:
+                    logging.info("Connected to WebSocket")
 
-                        logging.info("Connected to WebSocket")
+                    last_save = time.monotonic()
+                    last_activity = time.monotonic()
 
-                        last_save = time.monotonic()
-                        last_activity = time.monotonic()
+                    while time.monotonic() - start < TEST_SECONDS:
 
-                        while time.monotonic() - start < TEST_SECONDS:
+                        now = time.monotonic()
 
-                            now = time.monotonic()
+                        if now - last_status >= STATUS_INTERVAL:
+                            history, status = save_status(conn)
+                            last_status = time.monotonic()
+                            print("Simulator status saved.")
 
-                            if now - last_status >= STATUS_INTERVAL:
-                                history, status = save_status(conn)
-                                last_status = time.monotonic()
-                                print("Simulator status saved.")
+                        if not status["finished"]:
+                            last_activity = time.monotonic()
 
-                            if not status["finished"]:
+                        try:
+                            message = await asyncio.wait_for(
+                                ws.recv(), timeout=1
+                            )
+
+                            delay = 1
+                            frame = json.loads(message)
+
+                            positions = frame.get("positions", {})
+
+                            if positions:
                                 last_activity = time.monotonic()
 
-                            try:
-                                message = await asyncio.wait_for(
-                                    ws.recv(), timeout=1
+                            for key, rec in positions.items():
+
+                                dt = rec.get("dt")
+
+                                run_no = next(
+                                    (
+                                        run
+                                        for window, run in history
+                                        if dt is not None
+                                        and window <= dt
+                                    ),
+                                    None
                                 )
 
-                                delay = 1
-                                frame = json.loads(message)
+                                batch.append((
+                                    rec.get("bId"),
+                                    rec.get("st"),
+                                    dt,
+                                    rec.get("lt"),
+                                    rec.get("ln"),
+                                    rec.get("sp"),
+                                    rec.get("ang"),
+                                    run_no,
+                                    Jsonb(rec)
+                                ))
 
-                                positions = frame.get("positions", {})
+                                total += 1
 
-                                if positions:
-                                    last_activity = time.monotonic()
+                        except asyncio.TimeoutError:
+                            pass
 
-                                for key, rec in positions.items():
+                        if (
+                            len(batch) >= BATCH_SIZE
+                            or time.monotonic() - last_save >= 1
+                        ):
+                            save_batch(conn, batch)
+                            batch.clear()
+                            last_save = time.monotonic()
 
-                                    dt = rec.get("dt")
+                        if (
+                            status["finished"]
+                            and not status["running"]
+                            and time.monotonic() - last_activity >= FINISH_IDLE_SECONDS
+                        ):
+                            logging.info(
+                                "Simulation finished successfully."
+                            )
+                            done = True
+                            break
 
-                                    run_no = next(
-                                        (
-                                            run
-                                            for window, run in history
-                                            if dt is not None
-                                            and window <= dt
-                                        ),
-                                        None
-                                    )
+            except (
+                ConnectionClosed,
+                InvalidStatus,
+                OSError,
+                TimeoutError,
+                requests.exceptions.RequestException,
+                psycopg.Error
+            ) as error:
 
-                                    batch.append((
-                                        rec.get("bId"),
-                                        rec.get("st"),
-                                        dt,
-                                        rec.get("lt"),
-                                        rec.get("ln"),
-                                        rec.get("sp"),
-                                        rec.get("ang"),
-                                        run_no,
-                                        Jsonb(rec)
-                                    ))
-
-                                    total += 1
-
-                            except asyncio.TimeoutError:
-                                pass
-
-                            if (
-                                len(batch) >= BATCH_SIZE
-                                or time.monotonic() - last_save >= 1
-                            ):
-                                save_batch(conn, batch)
-                                batch.clear()
-                                last_save = time.monotonic()
-
-                            if (
-                                status["finished"]
-                                and not status["running"]
-                                and time.monotonic() - last_activity >= 10
-                            ):
-                                logging.info(
-                                    "Simulation finished successfully."
-                                )
-                                done = True
-                                break
-
-                except (
-                    ConnectionClosed,
-                    InvalidStatus,
-                    OSError,
-                    TimeoutError,
-                    requests.exceptions.RequestException
-                ) as error:
-
-                    save_batch(conn, batch)
-                    batch.clear()
-
-                    if isinstance(error, (
-                        requests.exceptions.HTTPError,
-                        InvalidStatus
-                    )):
-                        if error.response is not None:
-                            if error.response.status_code in (401, 403):
-                                logging.error(
-                                    "Access denied. Check SIM_TOKEN."
-                                )
-                                raise SystemExit(1)
-
-                    logging.warning(
-                        "Connection lost: %s", error
+                if isinstance(error, psycopg.Error):
+                    conn = _reset_conn(
+                        conn,
+                        force_close=(
+                            isinstance(error, psycopg.OperationalError)
+                            or (conn is not None and conn.closed)
+                        )
                     )
+                elif batch:
+                    try:
+                        conn = _ensure_conn(conn)
+                        save_batch(conn, batch)
+                        batch.clear()
+                    except psycopg.Error as db_err:
+                        logging.warning(
+                            "Failed to flush batch before reconnect: %s",
+                            _redact(db_err)
+                        )
+                        conn = _reset_conn(conn, force_close=True)
 
-                    logging.info(
-                        "Reconnecting in %s seconds", delay
-                    )
+                if isinstance(error, (
+                    requests.exceptions.HTTPError,
+                    InvalidStatus
+                )):
+                    if error.response is not None:
+                        if error.response.status_code in (401, 403):
+                            logging.error(
+                                "Access denied. Check SIM_TOKEN."
+                            )
+                            raise SystemExit(1)
 
-                    remaining = TEST_SECONDS - (
-                        time.monotonic() - start
-                    )
+                logging.warning(
+                    "Connection lost: %s", _redact(error)
+                )
 
-                    if remaining <= 0:
-                        break
+                logging.info(
+                    "Reconnecting in %s seconds", delay
+                )
 
-                    await asyncio.sleep(min(delay, remaining))
+                remaining = TEST_SECONDS - (
+                    time.monotonic() - start
+                )
 
-                    delay = min(delay * 2, 30)
+                if remaining <= 0:
+                    break
 
-        finally:
-            save_batch(conn, batch)
+                await asyncio.sleep(min(delay, remaining))
+
+                delay = min(delay * 2, 30)
+
+    finally:
+        if batch:
+            try:
+                conn = _ensure_conn(conn)
+                save_batch(conn, batch)
+                batch.clear()
+            except psycopg.Error as db_err:
+                logging.warning(
+                    "Failed to flush final batch: %s",
+                    _redact(db_err)
+                )
+        if conn is not None and not conn.closed:
+            conn.close()
 
     print("Total records saved:", total)
 

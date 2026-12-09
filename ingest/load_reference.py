@@ -346,6 +346,7 @@ print("Reference zones loaded successfully.")
 
 # Load bus-to-plan assignments
 
+import re
 import requests
 
 SIM_URL = os.getenv(
@@ -359,6 +360,16 @@ AUTH_HEADERS = (
     if TOKEN else {}
 )
 
+_TOKEN_QUERY_RE = re.compile(r"(token=)[^&\s\"']+")
+
+
+def _redact(value: object) -> str:
+    text = _TOKEN_QUERY_RE.sub(r"\1***", str(value))
+    if TOKEN:
+        text = text.replace(TOKEN, "***")
+    return text
+
+
 offset = 0
 limit = 5000
 
@@ -366,18 +377,26 @@ with psycopg.connect(DB_URL) as conn:
     with conn.cursor() as cur:
 
         while True:
+            params = {
+                "limit": limit,
+                "offset": offset
+            }
+            if TOKEN:
+                params["token"] = TOKEN
 
-            response = requests.get(
-                SIM_URL + "/buses",
-                params={
-                    "limit": limit,
-                    "offset": offset
-                },
-                headers=AUTH_HEADERS,
-                timeout=30
-            )
+            try:
+                response = requests.get(
+                    SIM_URL + "/buses",
+                    params=params,
+                    headers=AUTH_HEADERS,
+                    timeout=30
+                )
+                response.raise_for_status()
+            except requests.exceptions.RequestException as err:
+                raise RuntimeError(
+                    f"Failed to fetch /buses: {_redact(err)}"
+                ) from None
 
-            response.raise_for_status()
             response.encoding = "utf-8"
             data = response.json()
 
