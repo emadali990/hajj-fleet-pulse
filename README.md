@@ -137,4 +137,4 @@ The graded ingestion run uses your instructor's shared simulator, with its own f
 ## Tools & AI Assistance
 
 - **Core Stack:** Docker / Docker Compose, PostgreSQL 17 with PostGIS 3.5 and MobilityDB 1.3, and Python 3.11+ (`psycopg`, `websockets`, `requests`).
-- **AI Assistance:** ChatGPT, Gemini, and Google Antigravity were used for schema review, code refactoring, and documentation verification. All architectural decisions, SQL schemas, and Python implementations were authored, tested, and verified by the team.
+- **AI Assistance:** Google Gemini and Google Antigravity were used for schema review, code refactoring, and documentation verification. All architectural decisions, SQL schemas, and Python implementations were authored, tested, and verified by the team.
