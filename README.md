@@ -11,6 +11,11 @@ This folder contains everything you need for the project. The full specification
 | `simulator/` | Source code of the bus simulator. You may read it, but do not change it for graded work |
 | `data/` | Reference data: `plans.csv` (with plan versions for the optional SCD Type 2 extension), `buses.csv` and `directions-cache.json` (road routes the simulator uses for legs without an approved route) |
 | `sql/00-init.sql` | Runs once when the database is created: MobilityDB extension and empty schemas |
+| `sql/ddl/` | Modular 3NF DDL scripts (`01-raw.sql` through `04-mob.sql`) |
+| `sql/transform/` | SQL transformations from `raw` to `silver`/`dq` and `mob` |
+| `sql/analytics/` | Milestone 4 analytical queries and index benchmarks |
+| `ingest/` | Python GPS stream ingester, reference loader, and `requirements.txt` |
+| `docs/` | ER diagram, local/graded ingestion reports, audit exports, and final report |
 | `tools/peek.py` | A small script that checks the stream is working |
 
 ## Requirements
@@ -44,6 +49,60 @@ The `data/` folder is mounted read-only in the database container at `/data`, so
 
 Stop everything with `docker compose down`. Add `-v` to also delete the database volume and start from an empty database next time.
 
+## Database Schema & DDL Execution Order
+
+`sql/00-init.sql` runs automatically on first container boot to enable `mobilitydb` (with PostGIS) and create empty schemas (`raw`, `ref`, `silver`, `dq`, `mob`, `dw`). Execute the modular DDL scripts in numeric order:
+
+```bash
+psql postgresql://student:student@localhost:5432/transit -f sql/ddl/01-raw.sql
+psql postgresql://student:student@localhost:5432/transit -f sql/ddl/02-ref.sql
+psql postgresql://student:student@localhost:5432/transit -f sql/ddl/03-silver-dq.sql
+psql postgresql://student:student@localhost:5432/transit -f sql/ddl/04-mob.sql
+```
+
+### Schema Contracts & ER Diagram
+
+See [docs/er-diagram.png](docs/er-diagram.png) for the full 3NF Entity-Relationship diagram.
+
+| Script | Schema(s) | Tables / Views Created | Downstream Consumer |
+|---|---|---|---|
+| `sql/ddl/01-raw.sql` | `raw` | `raw.position`, `raw.sim_status`, `raw.load_audit` | `ingest/` (Milestone 1) |
+| `sql/ddl/02-ref.sql` | `ref` | `company`, `office`, `carrier`, `plan_type`, `transport_type`, `bus`, `plan`, `zone`, `bus_plan`, `plan_zone` | `ingest/` & `sql/transform/` |
+| `sql/ddl/03-silver-dq.sql` | `silver`, `dq` | `silver.position` (`UNIQUE (b_id, run_no, sim_ts)`), `dq.rejected_position`, `dq.summary` (view) | `sql/transform/` (Milestone 2) |
+| `sql/ddl/04-mob.sql` | `mob` | `mob.bus_run` (`tgeompoint` + GiST), `mob.zone_event` | `sql/transform/` & `sql/analytics/` (Milestones 3–4) |
+
+**ETL Normalization Notes for Teammates:**
+- `buses.csv` contains vehicle category typos (`COATCH` → `COACH`, `COSTER` → `COASTER`); normalize them before inserting into `ref.bus`.
+- Office `'132'` exists under both `شركة ب` and `شركة ج`; `ref.office` scopes uniqueness by `(company_id, office_number)`.
+- `ref.bus.company_id` stores the physical owner from `buses.csv`, while `ref.bus_plan.service_fallback` flags the 61 surplus `شركة أ` buses serving `شركة ج` plans.
+- Plan `075aa03f-34d9-43d7-bb70-27aa7cd222fc` has no entrance gate and simply omits an `'entrance'` row in `ref.plan_zone`.
+
+## Running Data Ingestion (Milestone 1)
+
+Install the Python dependencies (Python 3.11+):
+
+```bash
+pip install -r ingest/requirements.txt
+```
+
+1. **Load reference data** (`buses.csv`, `plans.csv`, deduplicated zones, and `/buses` assignments):
+
+```bash
+python ingest/load_reference.py
+```
+
+2. **Start the live GPS stream ingester** (micro-batched into `raw.position`, `raw.sim_status`, and `raw.load_audit`):
+
+```bash
+python ingest/ingester.py
+```
+
+**Environment variables** (all optional for local Docker defaults):
+- `DATABASE_URL` — PostgreSQL connection URI (default: `postgresql://student:student@localhost:5432/transit`)
+- `SIM_URL` — Simulator base HTTP/HTTPS URL (default: `http://localhost:8080`; `ingester.py` derives `WS_URL` and `STATUS_URL` automatically unless explicitly overridden)
+- `SIM_TOKEN` — Access token for the instructor's shared simulator (sent via both `Authorization: Bearer <token>` and `?token=<token>`)
+- `FINISH_IDLE_SECONDS` — Seconds to keep listening for late-arriving records after `finished: true` (default: `180`)
+
 ## Simulator settings
 
 The defaults suit the project: 10× simulated speed and one report per bus every 5 seconds on average. You can change settings in a `.env` file next to `docker-compose.yml`, then run `docker compose up -d` again:
@@ -74,3 +133,8 @@ The graded ingestion run uses your instructor's shared simulator, with its own f
 | `/status` shows `activeBuses: 0` | The run has not started yet, or it has finished (`"finished": true`). The feed runs once; start it again with `curl -X POST localhost:8080/simulator/start -H 'content-type: application/json' -d '{}'`. Check `docker compose logs sim` |
 | The database has no `mobilitydb` extension | The init script runs only on an empty volume. Run `docker compose down -v` and start again |
 | Arabic text looks garbled | Use UTF-8 everywhere: `SET client_encoding = 'UTF8';` and `encoding="utf-8"` in Python |
+
+## Tools & AI Assistance
+
+- **Core Stack:** Docker / Docker Compose, PostgreSQL 17 with PostGIS 3.5 and MobilityDB 1.3, and Python 3.11+ (`psycopg`, `websockets`, `requests`).
+- **AI Assistance:** Google Gemini and Google Antigravity were used for schema review, code refactoring, and documentation verification. All architectural decisions, SQL schemas, and Python implementations were authored, tested, and verified by the team.
