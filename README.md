@@ -17,6 +17,7 @@ This folder contains everything you need for the project. The full specification
 | `ingest/` | Python GPS stream ingester, reference loader, and `requirements.txt` |
 | `docs/` | ER diagram, local/graded ingestion reports, audit exports, and final report |
 | `tools/peek.py` | A small script that checks the stream is working |
+| `tests/` | Local data quality tests |
 
 ## Requirements
 
@@ -103,6 +104,35 @@ python ingest/ingester.py
 - `SIM_TOKEN` — Access token for the instructor's shared simulator (sent via both `Authorization: Bearer <token>` and `?token=<token>`)
 - `FINISH_IDLE_SECONDS` — Seconds to keep listening for late-arriving records after `finished: true` (default: `180`)
 
+## Data Quality and Silver Layer (Milestone 2)
+
+After loading the reference data and collecting GPS records, run:
+
+```bash
+psql postgresql://student:student@localhost:5432/transit -v ON_ERROR_STOP=1 -f sql/transform/01-dq-silver.sql
+```
+
+Clean records are stored in `silver.position`, and rejected records with their rejection reasons are stored in `dq.rejected_position`.
+
+The hourly data quality summary is available in `dq.summary`.
+
+To run the automated 9-rule fixture test in an isolated temporary database (with automatic cleanup):
+
+```powershell
+powershell -ExecutionPolicy Bypass -File tests/run-local-test.ps1
+```
+
+The local test passed all nine data quality rules using 18 test records.
+
+Local simulator results:
+- Raw records: 65,911
+- Clean records: 63,887
+- Rejected records: 2,024
+
+See [Data Quality Report](docs/data_quality_report.md) for details.
+
+Testing on the instructor's shared simulator is pending the availability of its URL and access token.
+
 ## Simulator settings
 
 The defaults suit the project: 10× simulated speed and one report per bus every 5 seconds on average. You can change settings in a `.env` file next to `docker-compose.yml`, then run `docker compose up -d` again:
@@ -138,3 +168,4 @@ The graded ingestion run uses your instructor's shared simulator, with its own f
 
 - **Core Stack:** Docker / Docker Compose, PostgreSQL 17 with PostGIS 3.5 and MobilityDB 1.3, and Python 3.11+ (`psycopg`, `websockets`, `requests`).
 - **AI Assistance:** Google Gemini and Google Antigravity were used for schema review, code refactoring, and documentation verification. All architectural decisions, SQL schemas, and Python implementations were authored, tested, and verified by the team.
+- **Data Quality (Milestone 2):** ChatGPT was used to assist with SQL development, debugging, testing, and documentation. All local tests were executed and the results were verified by the student.

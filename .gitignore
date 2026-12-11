@@ -7,4 +7,5 @@ audit_assets/
 hajj-fleet-pulse-technical-report.pdf
 Hajj-Fleet-Pulse-Handout.pdf
 *.log
+.local/
 
