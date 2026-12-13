@@ -42,7 +42,7 @@ AUTH_HEADERS = (
 BATCH_SIZE = 500
 TEST_SECONDS = float(os.getenv("TEST_SECONDS", "inf"))
 STATUS_INTERVAL = 60
-FINISH_IDLE_SECONDS = float(os.getenv("FINISH_IDLE_SECONDS", "180"))
+FINISH_IDLE_SECONDS = float(os.getenv("FINISH_IDLE_SECONDS", "300"))
 
 _TOKEN_QUERY_RE = re.compile(r"(token=)[^&\s\"']+")
 

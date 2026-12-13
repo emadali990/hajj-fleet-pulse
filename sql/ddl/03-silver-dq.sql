@@ -34,7 +34,14 @@ CREATE INDEX IF NOT EXISTS idx_dq_rejected_rule_time ON dq.rejected_position (ru
 -- Hourly data-quality counts per rule
 CREATE OR REPLACE VIEW dq.summary AS
 SELECT
-    date_trunc('hour', COALESCE(to_timestamp(rp.st / 1000.0), d.rejected_at)) AS hour_bucket,
+    date_trunc(
+        'hour',
+        CASE
+            WHEN rp.st BETWEEN 1 AND 253402300799999
+                THEN to_timestamp(rp.st / 1000.0)
+            ELSE d.rejected_at
+        END
+    ) AS hour_bucket,
     d.rule_code,
     COUNT(*) AS rejected_count,
     COUNT(DISTINCT d.b_id) AS distinct_buses

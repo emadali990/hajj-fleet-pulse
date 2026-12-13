@@ -1,12 +1,12 @@
-# Hajj Fleet Pulse: student kit
+# Hajj Fleet Pulse
 
-This folder contains everything you need for the project. The full specification is in [ASSIGNMENT.md](ASSIGNMENT.md); `Hajj-Fleet-Pulse-Handout.pdf` is the same document as a PDF.
+This folder contains everything you need for the project. The full specification is in [ASSIGNMENT.md](ASSIGNMENT.md).
 
 ## Contents
 
 | Path | What it is |
 |---|---|
-| `ASSIGNMENT.md`, `Hajj-Fleet-Pulse-Handout.pdf` | The project specification |
+| `ASSIGNMENT.md` | The project specification |
 | `docker-compose.yml` | Starts the simulator (`sim`) and the database (`db`) |
 | `simulator/` | Source code of the bus simulator. You may read it, but do not change it for graded work |
 | `data/` | Reference data: `plans.csv` (with plan versions for the optional SCD Type 2 extension), `buses.csv` and `directions-cache.json` (road routes the simulator uses for legs without an approved route) |
@@ -102,7 +102,7 @@ python ingest/ingester.py
 - `DATABASE_URL` — PostgreSQL connection URI (default: `postgresql://student:student@localhost:5432/transit`)
 - `SIM_URL` — Simulator base HTTP/HTTPS URL (default: `http://localhost:8080`; `ingester.py` derives `WS_URL` and `STATUS_URL` automatically unless explicitly overridden)
 - `SIM_TOKEN` — Access token for the instructor's shared simulator (sent via both `Authorization: Bearer <token>` and `?token=<token>`)
-- `FINISH_IDLE_SECONDS` — Seconds to keep listening for late-arriving records after `finished: true` (default: `180`)
+- `FINISH_IDLE_SECONDS` — Seconds to keep listening for late-arriving records after `finished: true` (default: `300`, matching `late_max_sec = 300` in `simulator/config.example.json`)
 
 ## Data Quality and Silver Layer (Milestone 2)
 
@@ -131,7 +131,25 @@ Local simulator results:
 
 See [Data Quality Report](docs/data_quality_report.md) for details.
 
-Testing on the instructor's shared simulator is pending the availability of its URL and access token.
+To generate a fresh database summary report without overwriting `docs/data_quality_report.md`:
+
+```bash
+psql postgresql://student:student@localhost:5432/transit -f sql/transform/dq-report.sql > .local/dq_summary_output.md
+```
+
+The approved full-feed target uses the local simulator configured with `SIM_CONFIG_FILE=/config/course.json` (and optionally a shared simulator via `SIM_URL` and `SIM_TOKEN` if provided).
+
+## Trajectories & Zone Events (Milestone 3)
+
+After `silver.position` is populated, build MobilityDB trajectories (`mob.bus_run`) and extract zone visit events (`mob.zone_event`) in order:
+
+```bash
+psql postgresql://student:student@localhost:5432/transit -v ON_ERROR_STOP=1 -f sql/transform/02-trajectories.sql
+psql postgresql://student:student@localhost:5432/transit -v ON_ERROR_STOP=1 -f sql/transform/03-zone-events.sql
+```
+
+- **Trajectories (`02-trajectories.sql`):** Projects points to UTM Zone 37N (`EPSG:32637`) and splits gaps longer than **10 minutes** in simulated time (`tgeompointSeqSetGaps`). At `speedFactor = 10`, Poisson reporting (`mean_sec = 5`) averages 50 s simulated per gap, so a 10-minute threshold (60 s wall-clock) keeps false splits near `e^-12 ≈ 6×10^-6` while cleanly splitting 20-minute simulated dropout faults (`dropout_sec = 120`).
+- **Zone geofencing (`03-zone-events.sql`):** Joins each bus only to its assigned plan's zones (`ref.bus_plan` → `ref.plan_zone` → `ref.zone`), pre-buffers zones by 30 m once (`MATERIALIZED`), pre-filters with `eDwithin(r.traj, z.geom_utm, 30)`, extracts visits via `spans(whenTrue(tIntersects(...)))`, and disambiguates shared `get_parking` / `set_parking` zones relative to the last drop-off.
 
 ## Simulator settings
 
@@ -147,13 +165,13 @@ You can also change most settings at runtime with `PUT /config`, or restart a ru
 
 ### Practising with data-quality faults
 
-Your local simulator sends clean data by default. To practise the data-quality milestone, start it with the course fault profile, which injects duplicates, late and out-of-order records, GPS jumps, nulls and the other fault types at low rates:
+Your local simulator sends clean data by default. To run the approved full-feed target with the course fault profile (which injects duplicates, late and out-of-order records, GPS jumps, nulls, and the other fault types), start it with `SIM_CONFIG_FILE=/config/course.json`:
 
 ```bash
 SIM_CONFIG_FILE=/config/course.json docker compose up -d sim
 ```
 
-The graded ingestion run uses your instructor's shared simulator, with its own fault settings. Your instructor gives you its URL and access token. Pass the token as `?token=<token>` on the WebSocket URL or as an `Authorization: Bearer <token>` header. The shared instance is read-only: `PUT /config` and `/simulator/*` return `403` there.
+If an instructor-hosted shared simulator is also used, pass its `SIM_URL` and `SIM_TOKEN` (sent as `?token=<token>` and `Authorization: Bearer <token>`). The shared instance is read-only: `PUT /config` and `/simulator/*` return `403` there.
 
 ## Troubleshooting
 
