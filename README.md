@@ -1,6 +1,20 @@
 # Hajj Fleet Pulse
 
-This folder contains everything you need for the project. The full specification is in [ASSIGNMENT.md](ASSIGNMENT.md).
+This folder contains everything you need for the project. The full specification is in [ASSIGNMENT.md](ASSIGNMENT.md). The final team report is in [docs/report.pdf](docs/report.pdf).
+
+## Team Members
+
+- **Course:** CEN2901 Data Engineering — Umm Al-Qura University (Term 481)
+- **Instructor:** Dr. Thamir Qadah
+- **Repository:** https://github.com/emadali990/hajj-fleet-pulse
+
+| # | Name | Student ID |
+|---:|---|---:|
+| 1 | Emad Ali Aqeeli | `445005368` |
+| 2 | Turki Faisal Bahaitham | `445002639` |
+| 3 | Jehad Mohammed ALmohazemh | `44512180` |
+| 4 | Mohammed Majed Alharbi | `445005532` |
+| 5 | Salman Sulaiman Alharbi | `445004613` |
 
 ## Contents
 
