@@ -151,6 +151,36 @@ psql postgresql://student:student@localhost:5432/transit -v ON_ERROR_STOP=1 -f s
 - **Trajectories (`02-trajectories.sql`):** Projects points to UTM Zone 37N (`EPSG:32637`) and splits gaps longer than **10 minutes** in simulated time (`tgeompointSeqSetGaps`). At `speedFactor = 10`, Poisson reporting (`mean_sec = 5`) averages 50 s simulated per gap, so a 10-minute threshold (60 s wall-clock) keeps false splits near `e^-12 ≈ 6×10^-6` while cleanly splitting 20-minute simulated dropout faults (`dropout_sec = 120`).
 - **Zone geofencing (`03-zone-events.sql`):** Joins each bus only to its assigned plan's zones (`ref.bus_plan` → `ref.plan_zone` → `ref.zone`), pre-buffers zones by 30 m once (`MATERIALIZED`), pre-filters with `eDwithin(r.traj, z.geom_utm, 30)`, extracts visits via `spans(whenTrue(tIntersects(...)))`, and disambiguates shared `get_parking` / `set_parking` zones relative to the last drop-off.
 
+## Analytics and Query Performance (Milestone 4)
+
+After completing the Milestone 3 transformations, run the analytics and index benchmark scripts in order:
+
+```bash
+psql postgresql://student:student@localhost:5432/transit -v ON_ERROR_STOP=1 -f sql/analytics/01-bus-speed.sql
+psql postgresql://student:student@localhost:5432/transit -v ON_ERROR_STOP=1 -f sql/analytics/02-index-performance.sql
+```
+
+### Question 1: Bus Speed & Slowest Plans (`01-bus-speed.sql`)
+
+Creates `dw.bus_speed`, `dw.plan_speed`, `dw.slowest_plans`, `dw.plan_zone_dwell`, `dw.slowest_plan_analysis`, `dw.dwell_comparison`, and `dw.gate_speed_comparison` on the full 2-hour dataset (`2,039` trajectories in `mob.bus_run`, `12,532` events in `mob.zone_event`, `57` plans):
+
+- **Fleet summary:** All `2,039` buses are active (`0` single-point trajectories), averaging `30.47 km/h` (range `14.77–63.50 km/h`) over `30.78 km` on average.
+- **Five slowest plans:** `16.23–22.39 km/h` (`3fd4851c-…` `16.23`, `8a8d01e9-…` `17.04`, `b353a07d-…` `17.40`, `f43c4008-…` `20.27`, `ca9818c7-…` `22.39`).
+- **Bottleneck explanation:** Across all 5 zone roles, the slowest 5 plans accumulate **`6.38 min/bus`** at `entrance` gates vs **`3.93 min/bus`** for all other plans (+62%), and average **`6.35 km/h`** within 200 m of their assigned entrance gate vs **`8.10 km/h`** for other plans.
+
+### Question 2: Index Performance (`02-index-performance.sql`)
+
+Measured on the full 2-hour `silver.position` table (`148,965` rows, `run_no = 1`). Each query was timed across **5 warm runs after 1 warm-up run** (reporting the median). Unindexed baselines temporarily drop `uq_silver_position_bus_run_ts` inside a `BEGIN; ... ROLLBACK;` block, each tested index is isolated, and temporary `idx_analytics_*` indexes are dropped afterward so canonical DDL indexes remain unchanged:
+
+| Query | Index Tested | Without Index (Plan / Median / Buffers) | With Index (Plan / Median / Buffers) | Build Time | Index Size (`pg_relation_size`) |
+|---|---|---:|---:|---:|---:|
+| **Q1:** Bus reports in time order (`b_id=100005, run_no=1`, 76 rows) | `uq_silver_position_bus_run_ts` (`BTREE (b_id, run_no, sim_ts)`) | `Seq Scan` + `Sort` / `8.180 ms` / `hit=2,443` | `Index Scan` / `0.075 ms` / `hit=42` | `69.909 ms` | `7,432 kB` (`7,610,368` B) |
+| **Q2:** Within 200 m of `مدخل كوبري الجامعة الأول` (912 buses) | `idx_analytics_position_geom_utm_gist` (`GIST (ST_Transform(geom, 32637))`) | `Parallel Seq Scan` + `Gather Merge` / `327.943 ms` / `hit=2,813` | `Index Scan` / `5.398 ms` / `hit=3,430` | `393.543 ms` | `6,088 kB` (`6,234,112` B) |
+| **Q3:** Reports per bus with `sp > 5` (2,039 buses) | `idx_analytics_position_speed_btree` (`BTREE (sp)`) | `Seq Scan` + `HashAggregate` / `34.772 ms` / `hit=2,443` | `Seq Scan` + `HashAggregate` (ignored) / `35.753 ms` / `hit=2,443` | `87.216 ms` | `3,296 kB` (`3,375,104` B) |
+
+- **Why the Speed B-tree (`sp`) does not help:** `95.72%` of rows (`142,589` of `148,965`) satisfy `sp > 5`. Because selectivity is so low, traversing the B-tree and issuing random heap fetches across nearly every table page would cost significantly more I/O than a single sequential scan (`2,443` shared buffer hits), so the PostgreSQL query planner deliberately ignores `idx_analytics_position_speed_btree` and chooses `Seq Scan` + `HashAggregate`.
+- **Write overhead on ingestion:** Every extra index adds per-row maintenance cost to micro-batched `COPY`/`INSERT` ingestion: updating B-tree or GiST leaf structures, handling page splits, generating extra Write-Ahead Log (WAL) records, and—for expression indexes like `GIST (ST_Transform(geom, 32637))`—computing the coordinate transformation on every inserted row. Maintaining unhelpful indexes such as `BTREE (sp)` (`3,296 kB`) consumes memory and slows ingestion throughput while yielding zero read speedup.
+
 ## Simulator settings
 
 The defaults suit the project: 10× simulated speed and one report per bus every 5 seconds on average. You can change settings in a `.env` file next to `docker-compose.yml`, then run `docker compose up -d` again:
@@ -186,4 +216,5 @@ If an instructor-hosted shared simulator is also used, pass its `SIM_URL` and `S
 
 - **Core Stack:** Docker / Docker Compose, PostgreSQL 17 with PostGIS 3.5 and MobilityDB 1.3, and Python 3.11+ (`psycopg`, `websockets`, `requests`).
 - **AI Assistance:** Google Gemini and Google Antigravity were used for schema review, code refactoring, and documentation verification. All architectural decisions, SQL schemas, and Python implementations were authored, tested, and verified by the team.
-- **Data Quality (Milestone 2):** ChatGPT was used to assist with SQL development, debugging, testing, and documentation. All local tests were executed and the results were verified by the student.
+- **Data Quality (Milestone 2) & Analytics (Milestone 4):** ChatGPT assisted with initial SQL drafting, debugging, and benchmarking; Google Antigravity assisted with audit verification and live benchmarking. All analytical scripts were executed and verified against the full 2-hour PostgreSQL dataset.
+
