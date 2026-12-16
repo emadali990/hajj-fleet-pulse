@@ -187,3 +187,36 @@ If an instructor-hosted shared simulator is also used, pass its `SIM_URL` and `S
 - **Core Stack:** Docker / Docker Compose, PostgreSQL 17 with PostGIS 3.5 and MobilityDB 1.3, and Python 3.11+ (`psycopg`, `websockets`, `requests`).
 - **AI Assistance:** Google Gemini and Google Antigravity were used for schema review, code refactoring, and documentation verification. All architectural decisions, SQL schemas, and Python implementations were authored, tested, and verified by the team.
 - **Data Quality (Milestone 2):** ChatGPT was used to assist with SQL development, debugging, testing, and documentation. All local tests were executed and the results were verified by the student.
+
+## Analytics and Query Performance (Milestone 4)
+
+After completing the transformations, run the following scripts in order:
+
+1. sql/analytics/01-bus-speed.sql
+2. sql/analytics/02-index-performance.sql
+
+Run commands:
+
+    psql postgresql://student:student@localhost:5432/transit -v ON_ERROR_STOP=1 -f sql/analytics/01-bus-speed.sql
+    psql postgresql://student:student@localhost:5432/transit -v ON_ERROR_STOP=1 -f sql/analytics/02-index-performance.sql
+
+The analytics layer provides bus speeds, distances, plan rankings, zone dwell times, and entrance gate speed comparisons.
+
+### Index Performance Results
+
+| Index | Without Index (ms) | With Index (ms) |
+|---|---:|---:|
+| Temporal B-tree | 4.946 | 0.029 |
+| Spatial GiST | 187.667 | 3.225 |
+| Speed B-tree | 18.258 | 18.644 |
+
+Results represent the median of five measured runs after one warm-up run.
+
+The speed index did not improve performance because 95.71% of records matched the query condition.
+
+Indexes were temporarily removed inside transactions and restored using ROLLBACK. Run the benchmark after ingestion has finished to avoid blocking concurrent database operations.
+
+### AI Assistance (Milestone 4)
+
+ChatGPT assisted with SQL development, debugging, performance benchmarking, result interpretation, and documentation. All analytical scripts were executed locally and their results were verified through PostgreSQL.
+
