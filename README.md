@@ -92,6 +92,8 @@ See [docs/er-diagram.png](docs/er-diagram.png) for the full 3NF Entity-Relations
 - `ref.bus.company_id` stores the physical owner from `buses.csv`, while `ref.bus_plan.service_fallback` flags the 61 surplus `شركة أ` buses serving `شركة ج` plans.
 - Plan `075aa03f-34d9-43d7-bb70-27aa7cd222fc` has no entrance gate and simply omits an `'entrance'` row in `ref.plan_zone`.
 
+> **Note on Run Counts:** The counts in [docs/ingestion_local_report.md](docs/ingestion_local_report.md) (`57,382` raw records) and [docs/data_quality_report.md](docs/data_quality_report.md) / Milestone 2 below (`65,911` raw records) are from earlier local development test runs; the canonical final 2-hour full-feed run reported in [docs/report.pdf](docs/report.pdf) and Milestones 3–4 is `153,530` raw records (`148,965` clean, `4,565` rejected).
+
 ## Running Data Ingestion (Milestone 1)
 
 Install the Python dependencies (Python 3.11+):
